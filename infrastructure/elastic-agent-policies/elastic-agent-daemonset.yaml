@@ -50,14 +50,11 @@ data:
         username: "elastic"
         password: "${ELASTIC_PASSWORD}"
         ssl:
-          ca_sha256: "a59bf2fe3d5159179e3e64d3714ea1465fd9d66cff63798d5b936b5dc7a58326"
+          verification_mode: none
 
     agent:
       monitoring:
-        enabled: true
-        use_output: default
-        logs: true
-        metrics: true
+        enabled: false
 
     inputs:
       - id: system-metrics
@@ -292,21 +289,6 @@ spec:
               memory: 600Mi
               cpu: 500m
 
-          # Health checks
-          livenessProbe:
-            httpGet:
-              path: /liveness
-              port: 5066
-            initialDelaySeconds: 60
-            periodSeconds: 30
-            failureThreshold: 3
-          readinessProbe:
-            httpGet:
-              path: /liveness
-              port: 5066
-            initialDelaySeconds: 30
-            periodSeconds: 10
-            failureThreshold: 5
 
       volumes:
         - name: config

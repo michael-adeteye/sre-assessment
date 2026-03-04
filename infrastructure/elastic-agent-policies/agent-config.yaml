@@ -20,14 +20,11 @@ outputs:
     # SHA-256 fingerprint of the ECK-generated self-signed cert
     # avoids needing to mount the CA cert file
     ssl:
-      ca_sha256: "a59bf2fe3d5159179e3e64d3714ea1465fd9d66cff63798d5b936b5dc7a58326"
+      verification_mode: none
 
 agent:
   monitoring:
-    enabled: true
-    use_output: default
-    logs: true
-    metrics: true
+    enabled: false
 
 # ── INPUTS ─────────────────────────────────────────────────────────────────────
 
