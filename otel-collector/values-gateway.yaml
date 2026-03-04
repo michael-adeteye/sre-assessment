@@ -1,0 +1,189 @@
+# OTel Collector — Gateway (central Deployment)
+# Receives from all DaemonSet agents. Applies tail-based sampling.
+# Exports final telemetry to Elastic APM Server via OTLP/gRPC.
+
+mode: deployment
+
+# contrib image required for tail_sampling, k8sattributes processors
+image:
+  repository: otel/opentelemetry-collector-contrib
+  tag: "0.146.1"
+
+fullnameOverride: otel-gateway
+
+replicaCount: 1
+
+serviceAccount:
+  create: true
+
+clusterRole:
+  create: true
+  rules:
+    - apiGroups: [""]
+      resources: ["nodes", "pods", "namespaces", "endpoints"]
+      verbs: ["get", "list", "watch"]
+    - apiGroups: ["apps"]
+      resources: ["replicasets"]
+      verbs: ["get", "list", "watch"]
+
+config:
+  # ── RECEIVERS ──────────────────────────────────────────────────────────────
+  receivers:
+
+    # Receives from DaemonSet agents
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+
+  # ── PROCESSORS ─────────────────────────────────────────────────────────────
+  processors:
+
+    memory_limiter:
+      check_interval: 5s
+      limit_percentage: 80
+      spike_limit_percentage: 25
+
+    batch:
+      send_batch_size: 1000
+      timeout: 10s
+
+    # Enrich with cluster-level resource attributes
+    resourcedetection:
+      detectors: [env, system]
+      system:
+        hostname_sources: [os]
+      timeout: 10s
+      override: false
+
+    k8sattributes:
+      auth_type: serviceAccount
+      passthrough: false
+      extract:
+        metadata:
+          - k8s.pod.name
+          - k8s.pod.uid
+          - k8s.deployment.name
+          - k8s.namespace.name
+          - k8s.node.name
+      pod_association:
+        - sources:
+            - from: resource_attribute
+              name: k8s.pod.ip
+        - sources:
+            - from: resource_attribute
+              name: k8s.pod.uid
+        - sources:
+            - from: connection
+
+    # ── TAIL-BASED SAMPLING ──────────────────────────────────────────────────
+    # Tail-based = decision made AFTER seeing the full trace (vs head-based
+    # which decides at the first span). Required for error/latency policies.
+    # The gateway buffers spans and evaluates policies when the trace "completes".
+    tail_sampling:
+      # How long to wait for all spans of a trace before deciding
+      decision_wait: 30s
+      # How many traces to buffer in memory
+      num_traces: 50000
+      # Check interval for making sampling decisions
+      expected_new_traces_per_sec: 100
+      policies:
+        # Policy 1: Always sample traces that contain an error span
+        - name: sample-errors-always
+          type: status_code
+          status_code:
+            status_codes: [ERROR]
+
+        # Policy 2: Always sample slow traces (any span > 500ms)
+        - name: sample-slow-traces
+          type: latency
+          latency:
+            threshold_ms: 500
+
+        # Policy 3: Sample 10% of everything else (normal successful traffic)
+        - name: sample-normal-10pct
+          type: probabilistic
+          probabilistic:
+            sampling_percentage: 10
+
+  # ── EXPORTERS ──────────────────────────────────────────────────────────────
+  exporters:
+
+    # Primary: send to Elastic APM Server via OTLP/HTTP
+    # APM Server routes: traces → traces-apm*, metrics → metrics-*, logs → logs-*
+    # Using HTTP exporter (otlphttp) because APM Server's OTLP intake is HTTP-based.
+    # TLS skip verify because ECK uses a self-signed cert internally.
+    otlphttp/elastic:
+      endpoint: https://apm-server-apm-http.elastic-system.svc.cluster.local:8200
+      tls:
+        insecure_skip_verify: true
+      headers:
+        Authorization: "Bearer ${env:ELASTIC_APM_SECRET_TOKEN}"
+
+    debug:
+      verbosity: basic
+      sampling_initial: 5
+      sampling_thereafter: 200
+
+  # ── EXTENSIONS ─────────────────────────────────────────────────────────────
+  extensions:
+    health_check:
+      endpoint: 0.0.0.0:13133
+    pprof:
+      endpoint: 0.0.0.0:1777
+    zpages:
+      endpoint: 0.0.0.0:55679
+
+  # ── PIPELINES ──────────────────────────────────────────────────────────────
+  # NOTE: tail_sampling only applies to traces (it buffers complete traces).
+  # Metrics and logs go straight through without sampling.
+  service:
+    extensions: [health_check, pprof, zpages]
+    pipelines:
+      traces:
+        receivers: [otlp]
+        processors: [memory_limiter, k8sattributes, resourcedetection, tail_sampling, batch]
+        exporters: [otlphttp/elastic]
+      metrics:
+        receivers: [otlp]
+        processors: [memory_limiter, k8sattributes, resourcedetection, batch]
+        exporters: [otlphttp/elastic]
+      logs:
+        receivers: [otlp]
+        processors: [memory_limiter, k8sattributes, resourcedetection, batch]
+        exporters: [otlphttp/elastic]
+
+ports:
+  otlp:
+    enabled: true
+    containerPort: 4317
+    servicePort: 4317
+    protocol: TCP
+  otlp-http:
+    enabled: true
+    containerPort: 4318
+    servicePort: 4318
+    protocol: TCP
+  zpages:
+    enabled: true
+    containerPort: 55679
+    servicePort: 55679
+    protocol: TCP
+
+# Inject the APM secret token from the Kubernetes secret we created
+extraEnvs:
+  - name: ELASTIC_APM_SECRET_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: elastic-apm-secret
+        key: secret-token
+
+resources:
+  requests:
+    memory: 512Mi
+    cpu: 200m
+  limits:
+    memory: 1Gi
+    cpu: "1"

@@ -1,0 +1,39 @@
+# Tail-Based Sampling Policy — Documentation
+# This file documents the sampling decisions applied at the Gateway collector.
+# The actual config lives in values-gateway.yaml under tail_sampling.policies.
+#
+# Why tail-based (not head-based)?
+#   Head-based sampling decides at the FIRST span — before we know if the trace
+#   has errors or is slow. Tail-based buffers the full trace (30s window) and
+#   then applies policies. This means we never drop an error trace just because
+#   the sampling coin flip happened to say "drop" at ingress.
+#
+# Policies (evaluated in order — first match wins):
+#
+# 1. sample-errors-always
+#    Type: status_code
+#    Match: any trace containing a span with status ERROR
+#    Rate: 100% (always keep)
+#    Rationale: Every error is actionable. Storage cost is acceptable since
+#               errors should be rare in a healthy system.
+#
+# 2. sample-slow-traces
+#    Type: latency
+#    Match: any trace where ANY span exceeds 500ms
+#    Rate: 100% (always keep)
+#    Rationale: Slow traces are the primary signal for latency regressions.
+#               500ms chosen as 2x the p95 baseline for this app.
+#
+# 3. sample-normal-10pct
+#    Type: probabilistic
+#    Match: all remaining traces (successful, fast)
+#    Rate: 10%
+#    Rationale: Enough to compute accurate p50/p90/p99 percentiles and
+#               throughput rates while reducing storage by 90% for happy-path traffic.
+#
+# Storage estimate (rough):
+#   Assuming 100 req/s with 5 spans/trace avg:
+#   - Errors ~1%  → 1 req/s × 100% = 1 trace/s
+#   - Slow  ~5%  → 5 req/s × 100% = 5 traces/s
+#   - Normal 94% → 94 req/s × 10% = 9.4 traces/s
+#   Total: ~15 traces/s → ~1300 spans/s → manageable on single-node Elastic
