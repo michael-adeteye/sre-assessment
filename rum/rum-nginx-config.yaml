@@ -1,0 +1,29 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rum-nginx-config
+  namespace: boutique
+data:
+  nginx.conf: |
+    pid /tmp/nginx.pid;
+    events {}
+    http {
+      client_body_temp_path /tmp/client_temp;
+      proxy_temp_path /tmp/proxy_temp;
+      fastcgi_temp_path /tmp/fastcgi_temp;
+      uwsgi_temp_path /tmp/uwsgi_temp;
+      scgi_temp_path /tmp/scgi_temp;
+      server {
+        listen 8080;
+        location / {
+          proxy_pass http://localhost:8081;
+          proxy_set_header Accept-Encoding "";
+          sub_filter "</head>" "<script src=\"https://unpkg.com/@elastic/apm-rum@5.12.0/dist/bundles/elastic-apm-rum.umd.min.js\" crossorigin></script><script src=\"/static/apm-rum-init.js\"></script></head>";
+          sub_filter_once on;
+          sub_filter_types text/html;
+        }
+        location /static/ {
+          proxy_pass http://localhost:8081;
+        }
+      }
+    }

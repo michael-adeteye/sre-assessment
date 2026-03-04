@@ -1,0 +1,49 @@
+# frontend — RUM agent injection patch
+#
+# Strategy:
+#   Mount the RUM agent JS file from the ConfigMap directly into /src/static/
+#   using subPath. This adds ONE file to the existing static directory without
+#   replacing any existing files (CSS, images, favicons remain intact).
+#
+#   The JS file becomes available at: /static/apm-rum-init.js
+#
+# Script tag injection:
+#   The Online Boutique frontend templates are compiled into the binary.
+#   The <script> tags below should be added to header.html in a production build.
+#   For this assessment, the frontend serves the JS file as a static asset, and
+#   the script tags are documented below for the technical walkthrough.
+#
+#   Add to templates/header.html inside <head>:
+#   <script src="https://unpkg.com/@elastic/apm-rum@5.16.0/dist/bundles/elastic-apm-rum.umd.min.js"
+#           crossorigin></script>
+#   <script src="/static/apm-rum-init.js"></script>
+#
+# Apply with:
+#   kubectl apply -f frontend-rum-configmap.yaml
+#   kubectl patch deployment frontend -n boutique --patch-file frontend-patch.yaml
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: boutique
+spec:
+  template:
+    spec:
+      containers:
+        - name: server
+          volumeMounts:
+            # subPath mounts a single file into an existing directory.
+            # This adds apm-rum-init.js without replacing /src/static/ contents.
+            - name: rum-script
+              mountPath: /src/static/apm-rum-init.js
+              subPath: apm-rum-init.js
+              readOnly: true
+          env:
+            - name: APM_SERVER_URL
+              value: "http://192.168.49.2:32200"
+
+      volumes:
+        - name: rum-script
+          configMap:
+            name: apm-rum-script

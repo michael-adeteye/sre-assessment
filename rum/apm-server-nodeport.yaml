@@ -1,0 +1,33 @@
+# APM Server NodePort — exposes APM Server to browsers for RUM
+#
+# In minikube on Windows/WSL2, the minikube IP (192.168.49.2) is not
+# directly reachable from the Windows host. Two options:
+#
+# Option A — port-forward (easiest, for development):
+#   kubectl port-forward -n elastic-system svc/apm-server-apm-http 8200:8200 &
+#   Then set APM_SERVER_URL = http://localhost:8200 in apm-rum-init.js
+#
+# Option B — minikube tunnel (exposes services via LoadBalancer IP):
+#   minikube tunnel --profile=sre-assessment
+#   Then create a LoadBalancer service for APM Server
+#
+# This file provides the NodePort service (works if minikube IP is reachable).
+# For this assessment we use port-forward (Option A) since we're on Windows.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: apm-server-rum
+  namespace: elastic-system
+  labels:
+    purpose: rum-browser-access
+spec:
+  type: NodePort
+  selector:
+    apm.k8s.elastic.co/name: apm-server
+  ports:
+    - name: http
+      port: 8200
+      targetPort: 8200
+      nodePort: 32200
+      protocol: TCP

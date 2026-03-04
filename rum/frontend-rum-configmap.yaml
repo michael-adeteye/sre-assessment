@@ -1,0 +1,88 @@
+---
+# ConfigMap: RUM agent JS file
+# Mounted into the frontend pod as a static file at /src/static/apm-rum-init.js
+# The frontend serves /static/* from /src/static/, so this becomes
+# accessible at http://<frontend>/static/apm-rum-init.js
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: apm-rum-script
+  namespace: boutique
+data:
+  apm-rum-init.js: |
+    ;(function () {
+      'use strict';
+
+      // In minikube/Windows: use port-forward → kubectl port-forward -n elastic-system svc/apm-server-apm-http 8200:8200
+      // In production: use the public APM Server URL
+      var apmServerUrl = window.APM_SERVER_URL || 'https://localhost:8200';
+
+      var apm = elasticApm.init({
+        serviceName:        'boutique-frontend',
+        serverUrl:          apmServerUrl,
+        serviceVersion:     'v0.10.4',
+        environment:        'production',
+        distributedTracingOrigins: ['http://192.168.49.2', 'http://localhost:8080'],
+        transactionSampleRate: 1.0,
+        capturePageLoad: true,
+      });
+
+      var sessionId = sessionStorage.getItem('apm_session_id');
+      if (!sessionId) {
+        sessionId = 'sess-' + Math.random().toString(36).substring(2, 11);
+        sessionStorage.setItem('apm_session_id', sessionId);
+      }
+
+      var deviceType = /Mobi|Android/i.test(navigator.userAgent) ? 'mobile' : 'desktop';
+
+      apm.addLabels({
+        'session.id':   sessionId,
+        'device.type':  deviceType,
+        'app.version':  'v0.10.4',
+      });
+
+      document.addEventListener('DOMContentLoaded', function () {
+        document.addEventListener('click', function (e) {
+          var btn = e.target.closest('[data-action="add-to-cart"]') ||
+                    e.target.closest('form[method="POST"] button[type="submit"]');
+
+          if (btn) {
+            var transaction = apm.startTransaction('user-add-to-cart', 'user-interaction');
+            if (transaction) {
+              var productId = btn.closest('[data-product-id]');
+              transaction.addLabels({
+                'user.action':    'add-to-cart',
+                'page.route':     window.location.pathname,
+                'product.id':     productId ? productId.dataset.productId : 'unknown',
+                'session.id':     sessionId,
+              });
+              setTimeout(function () { transaction.end(); }, 2000);
+            }
+          }
+        });
+
+        var checkoutBtn = document.querySelector('[data-action="checkout"], #checkout-btn, form[action*="cart/checkout"] button');
+        if (checkoutBtn) {
+          checkoutBtn.addEventListener('click', function () {
+            var transaction = apm.startTransaction('user-checkout', 'user-interaction');
+            if (transaction) {
+              transaction.addLabels({
+                'user.action': 'checkout',
+                'page.route':  window.location.pathname,
+                'session.id':  sessionId,
+              });
+              setTimeout(function () { transaction.end(); }, 3000);
+            }
+          });
+        }
+      });
+
+      apm.observe('transaction:end', function (transaction) {
+        transaction.addLabels({
+          'page.route':  window.location.pathname,
+          'session.id':  sessionId,
+          'device.type': deviceType,
+        });
+      });
+
+    })();
