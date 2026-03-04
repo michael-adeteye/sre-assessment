@@ -1,0 +1,95 @@
+# OTel Operator Instrumentation CR
+# The operator's webhook reads the annotation on each pod and injects
+# the correct SDK init container + env vars automatically at pod creation.
+#
+# Apply with: kubectl apply -f otel-instrumentation.yaml
+# Then annotate each deployment (see patch.yaml files per service).
+
+---
+# Node.js instrumentation (paymentservice)
+apiVersion: opentelemetry.io/v1alpha1
+kind: Instrumentation
+metadata:
+  name: otel-nodejs
+  namespace: boutique
+spec:
+  exporter:
+    endpoint: http://$(MY_NODE_IP):4317
+  propagators:
+    - tracecontext
+    - baggage
+  sampler:
+    type: parentbased_always_on
+  nodejs:
+    # The operator injects this as an init container that copies the SDK
+    # into an emptyDir volume, then sets NODE_OPTIONS to --require it.
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-nodejs:latest
+    resourceRequirements:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+  resource:
+    resourceAttributes:
+      deployment.environment: production
+      service.namespace: boutique
+
+---
+# Python instrumentation (recommendationservice)
+apiVersion: opentelemetry.io/v1alpha1
+kind: Instrumentation
+metadata:
+  name: otel-python
+  namespace: boutique
+spec:
+  exporter:
+    endpoint: http://$(MY_NODE_IP):4317
+  propagators:
+    - tracecontext
+    - baggage
+  sampler:
+    type: parentbased_always_on
+  python:
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-python:latest
+    resourceRequirements:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+  resource:
+    resourceAttributes:
+      deployment.environment: production
+      service.namespace: boutique
+
+---
+# .NET instrumentation (cartservice)
+apiVersion: opentelemetry.io/v1alpha1
+kind: Instrumentation
+metadata:
+  name: otel-dotnet
+  namespace: boutique
+spec:
+  exporter:
+    endpoint: http://$(MY_NODE_IP):4317
+  propagators:
+    - tracecontext
+    - baggage
+  sampler:
+    type: parentbased_always_on
+  dotnet:
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-dotnet:latest
+    resourceRequirements:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+  resource:
+    resourceAttributes:
+      deployment.environment: production
+      service.namespace: boutique

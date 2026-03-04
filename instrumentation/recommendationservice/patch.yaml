@@ -1,0 +1,61 @@
+# recommendationservice — Python OTel instrumentation patch
+#
+# Python auto-instrumentation uses opentelemetry-instrument as an entry point
+# wrapper. We change the container command to run through the OTel auto-
+# instrumentation wrapper, which patches all supported libraries at startup
+# (grpc, requests, etc.) without code changes.
+#
+# Apply with:
+#   kubectl patch deployment recommendationservice -n boutique --patch-file patch.yaml
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: recommendationservice
+  namespace: boutique
+spec:
+  template:
+    metadata:
+      annotations:
+        # Operator injects the Python SDK init container + sets PYTHONPATH
+        instrumentation.opentelemetry.io/inject-python: "otel-python"
+    spec:
+      containers:
+        - name: server
+          env:
+            # ── OTel Resource Attributes ──────────────────────────────────────
+            - name: OTEL_SERVICE_NAME
+              value: "recommendationservice"
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: "service.version=v0.10.4,deployment.environment=production,service.namespace=boutique"
+
+            # ── Exporter: local DaemonSet agent ──────────────────────────────
+            - name: MY_NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://$(MY_NODE_IP):4317"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "grpc"
+
+            # ── Python auto-instrumentation config ────────────────────────────
+            # opentelemetry-instrument (installed in the image) wraps the process.
+            # OTEL_PYTHON_LOG_CORRELATION=true adds trace_id/span_id to log records
+            # so logs in Kibana can be correlated to the trace they belong to.
+            - name: OTEL_PYTHON_LOG_CORRELATION
+              value: "true"
+            - name: OTEL_PYTHON_LOG_LEVEL
+              value: "info"
+
+            # ── Propagation ───────────────────────────────────────────────────
+            - name: OTEL_PROPAGATORS
+              value: "tracecontext,baggage"
+
+            # ── Sampling ─────────────────────────────────────────────────────
+            - name: OTEL_TRACES_SAMPLER
+              value: "parentbased_always_on"
+
+            # ── Metrics export interval ───────────────────────────────────────
+            - name: OTEL_METRIC_EXPORT_INTERVAL
+              value: "30000"

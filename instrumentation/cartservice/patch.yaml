@@ -1,0 +1,64 @@
+# cartservice — C#/.NET OTel instrumentation patch
+#
+# .NET auto-instrumentation works via environment variables alone when the
+# OTel .NET SDK is already included in the binary. The Online Boutique
+# cartservice already bundles OpenTelemetry.* NuGet packages in its source,
+# so we only need to set the correct env vars to activate and configure it.
+#
+# Apply with:
+#   kubectl patch deployment cartservice -n boutique --patch-file patch.yaml
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cartservice
+  namespace: boutique
+spec:
+  template:
+    metadata:
+      annotations:
+        # Operator injects the .NET SDK init container + sets CORECLR_* env vars
+        instrumentation.opentelemetry.io/inject-dotnet: "otel-dotnet"
+    spec:
+      containers:
+        - name: server
+          env:
+            # ── OTel Resource Attributes ──────────────────────────────────────
+            # These appear as labels on every span and metric in Kibana APM.
+            - name: OTEL_SERVICE_NAME
+              value: "cartservice"
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: "service.version=v0.10.4,deployment.environment=production,service.namespace=boutique"
+
+            # ── Exporter: send to DaemonSet agent on this node ────────────────
+            # hostIP is the node's IP — the DaemonSet agent listens on 4317.
+            - name: MY_NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://$(MY_NODE_IP):4317"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "grpc"
+
+            # ── .NET auto-instrumentation switches ────────────────────────────
+            # Enables traces + metrics + logs via the .NET OTel SDK
+            - name: OTEL_DOTNET_AUTO_TRACES_ENABLED
+              value: "true"
+            - name: OTEL_DOTNET_AUTO_METRICS_ENABLED
+              value: "true"
+            - name: OTEL_DOTNET_AUTO_LOGS_ENABLED
+              value: "true"
+            # Enable StackExchange.Redis instrumentation (auto-traces Redis calls)
+            - name: OTEL_DOTNET_AUTO_TRACES_ADDITIONAL_SOURCES
+              value: "StackExchange.Redis"
+
+            # ── Propagation ───────────────────────────────────────────────────
+            # W3C traceparent = standard; baggage = carries context across services
+            - name: OTEL_PROPAGATORS
+              value: "tracecontext,baggage"
+
+            # ── Sampling ─────────────────────────────────────────────────────
+            # Send 100% to the agent — tail sampling happens at the Gateway.
+            - name: OTEL_TRACES_SAMPLER
+              value: "parentbased_always_on"
