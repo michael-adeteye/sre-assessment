@@ -12,8 +12,10 @@ image:
 # Give it a distinct name so it's easy to identify in Kibana
 fullnameOverride: otel-agent
 
-# Need host access for hostmetrics receiver
-hostNetwork: false
+# hostNetwork: true binds the agent directly to the node's network interface.
+# This means the agent listens on the node's real IP (hostIP), so app pods
+# sending to status.hostIP:4317 can reach it directly.
+hostNetwork: true
 
 # Mount host filesystem paths for disk/filesystem metrics
 extraVolumes:
@@ -131,7 +133,8 @@ config:
 
     # Forward to Gateway collector (not directly to Elastic — Gateway does sampling)
     otlp/gateway:
-      endpoint: otel-gateway-collector.otel-system.svc.cluster.local:4317
+      # Use ClusterIP directly — hostNetwork:true agents bypass cluster DNS
+      endpoint: 10.104.231.49:4317
       tls:
         insecure: true
 
