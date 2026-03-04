@@ -1,24 +1,26 @@
 # Kibana Alerting Rules — Infrastructure Monitoring
 #
-# Three alerting rules required by Section 3 of the assessment:
-#   1. High CPU — node CPU > 80% for 5 minutes
-#   2. High Memory — node memory > 85%
-#   3. Redis memory — used_memory > 200MB
+# Five alerting rules matching assessment Section 3 requirements:
+#   1. High CPU — node CPU > 85% for 5 minutes
+#   2. Disk Space Critical — filesystem < 10% free
+#   3. Memory Pressure — available memory < 500MB
+#   4. Redis Memory > 200MB
+#   5. Redis High Eviction Rate
 #
 # Apply via Kibana Stack Management → Rules and Connectors → Create rule
-# OR via Kibana API (see create-alerts.sh).
+# OR via Kibana API (see README deployment section).
 #
 # Rule engine: Elasticsearch query (metrics threshold) alerts
 # Connector: Kibana log action (no external webhook needed for assessment)
 
 ---
-# Alert 1: Node CPU > 80%
-# Fires when any node's CPU utilization exceeds 80% for 5 consecutive minutes.
-# This indicates a resource-starved node that needs scaling or investigation.
+# Alert 1: Node CPU > 85% for 5 minutes
+# Assessment requirement: "high CPU sustained (>85% for 5 min)"
+# Fires when any node's normalized CPU utilization exceeds 85%.
+# Indicates a resource-starved node needing scaling or investigation.
 #
-# Kibana API body (POST /api/alerting/rule):
 alert_high_cpu:
-  name: "Node CPU > 80% for 5 minutes"
+  name: "Node CPU > 85% for 5 minutes"
   rule_type_id: "metrics.alert.threshold"
   consumer: "infrastructure"
   schedule:
@@ -26,7 +28,7 @@ alert_high_cpu:
   params:
     criteria:
       - comparator: ">"
-        threshold: [80]
+        threshold: [85]
         timeSize: 5
         timeUnit: "m"
         metric:
@@ -41,18 +43,21 @@ alert_high_cpu:
       group: "threshold met"
       params:
         message: |
-          ALERT: Node {{context.host}} CPU at {{context.value}}% (threshold 80%)
+          ALERT: Node {{context.host}} CPU at {{context.value}}% (threshold 85%)
           Node: {{context.host}}
           Time: {{context.timestamp}}
           Metric: system.cpu.total.norm.pct
+          Rationale: Sustained CPU above 85% degrades application response times
+          and may trigger pod evictions under resource pressure.
 
 ---
-# Alert 2: Node Memory > 85%
-# High memory pressure risks OOM kills, which terminate pods without warning.
-# Especially critical for Elasticsearch and OTel Collector pods.
+# Alert 2: Disk Space Critical — filesystem usage > 90% (< 10% free)
+# Assessment requirement: "disk space critical (<10% free)"
+# Low disk space can cause Elasticsearch write failures, log loss,
+# and pod crashes (emptyDir volumes share host disk).
 #
-alert_high_memory:
-  name: "Node Memory > 85%"
+alert_disk_space_critical:
+  name: "Node Disk Space Critical (< 10% free)"
   rule_type_id: "metrics.alert.threshold"
   consumer: "infrastructure"
   schedule:
@@ -60,13 +65,13 @@ alert_high_memory:
   params:
     criteria:
       - comparator: ">"
-        threshold: [85]
+        threshold: [90]
         timeSize: 5
         timeUnit: "m"
         metric:
           type: "custom"
-          field: "system.memory.actual.used.pct"
-          aggregation: "avg"
+          field: "system.filesystem.used.pct"
+          aggregation: "max"
     sourceId: "default"
     nodeType: "host"
     filterQuery: ""
@@ -75,16 +80,56 @@ alert_high_memory:
       group: "threshold met"
       params:
         message: |
-          ALERT: Node {{context.host}} memory at {{context.value}}% (threshold 85%)
+          ALERT: Node {{context.host}} disk usage at {{context.value}}% (threshold 90% = <10% free)
           Node: {{context.host}}
           Time: {{context.timestamp}}
-          Metric: system.memory.actual.used.pct
+          Metric: system.filesystem.used.pct
+          Rationale: Less than 10% free disk risks Elasticsearch write failures,
+          log rotation failures, and pod crashes on emptyDir volumes.
 
 ---
-# Alert 3: Redis Memory > 200MB
+# Alert 3: Memory Pressure — available memory < 500MB
+# Assessment requirement: "memory pressure (available < 500MB)"
+# Low available memory causes Linux to invoke the OOM killer,
+# terminating pods without graceful shutdown.
+#
+alert_memory_pressure:
+  name: "Node Memory Available < 500MB"
+  rule_type_id: "metrics.alert.threshold"
+  consumer: "infrastructure"
+  schedule:
+    interval: "1m"
+  params:
+    criteria:
+      - comparator: "<"
+        threshold: [524288000]  # 500 * 1024 * 1024 bytes = 500MB
+        timeSize: 5
+        timeUnit: "m"
+        metric:
+          type: "custom"
+          field: "system.memory.actual.free"
+          aggregation: "min"
+    sourceId: "default"
+    nodeType: "host"
+    filterQuery: ""
+  actions:
+    - id: "built-in-server-log"
+      group: "threshold met"
+      params:
+        message: |
+          ALERT: Node {{context.host}} has only {{context.value}} bytes free (threshold 500MB)
+          Node: {{context.host}}
+          Time: {{context.timestamp}}
+          Metric: system.memory.actual.free
+          Rationale: Available memory below 500MB triggers Linux OOM killer,
+          terminating pods without graceful shutdown. ES and OTel Gateway
+          are the most memory-hungry workloads on this cluster.
+
+---
+# Alert 4: Redis Memory > 200MB
 # The cartservice uses Redis as its session/cart store.
 # If Redis hits maxmemory, it evicts keys (cart items are lost) or rejects writes.
-# 200MB threshold gives headroom before the default 0 (unlimited) causes OOM.
+# 200MB threshold gives headroom to investigate before data loss occurs.
 #
 alert_redis_memory:
   name: "Redis used_memory > 200MB"
@@ -113,4 +158,40 @@ alert_redis_memory:
           ALERT: Redis used_memory {{context.value}} bytes exceeds 200MB threshold.
           Host: {{context.host}}
           Time: {{context.timestamp}}
-          Impact: cart data may be evicted if Redis maxmemory is configured.
+          Impact: Cart data may be evicted if Redis maxmemory is configured.
+          Action: Review keyspace growth, enable Redis maxmemory-policy allkeys-lru.
+
+---
+# Alert 5: Redis High Eviction Rate
+# Evictions mean Redis is running out of memory and dropping cart data.
+# Any eviction is a signal of memory pressure; sustained evictions = data loss.
+#
+alert_redis_evictions:
+  name: "Redis High Eviction Rate"
+  rule_type_id: "metrics.alert.threshold"
+  consumer: "infrastructure"
+  schedule:
+    interval: "1m"
+  params:
+    criteria:
+      - comparator: ">"
+        threshold: [10]   # > 10 evictions per collection interval
+        timeSize: 2
+        timeUnit: "m"
+        metric:
+          type: "custom"
+          field: "redis.info.stats.evicted_keys"
+          aggregation: "max"
+    sourceId: "default"
+    nodeType: "host"
+    filterQuery: "service.type: redis"
+  actions:
+    - id: "built-in-server-log"
+      group: "threshold met"
+      params:
+        message: |
+          ALERT: Redis evicting keys at rate {{context.value}} (threshold 10/interval)
+          Host: {{context.host}}
+          Time: {{context.timestamp}}
+          Impact: Cart session data is being dropped. Users may lose cart contents.
+          Action: Increase Redis memory limit or scale the Redis deployment.

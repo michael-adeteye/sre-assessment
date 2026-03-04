@@ -45,7 +45,7 @@ inputs:
           - "postgres://postgres-svc.boutique.svc.cluster.local:5432"
         username: postgres
         password: assess123
-        database: postgres
+        database: boutique
 
       # pg_stat_database — per-database metrics
       - metricset: database
@@ -55,7 +55,7 @@ inputs:
           - "postgres://postgres-svc.boutique.svc.cluster.local:5432"
         username: postgres
         password: assess123
-        database: postgres
+        database: boutique
 
       # pg_stat_bgwriter — background writer (disk flush) stats
       - metricset: bgwriter
@@ -65,7 +65,7 @@ inputs:
           - "postgres://postgres-svc.boutique.svc.cluster.local:5432"
         username: postgres
         password: assess123
-        database: postgres
+        database: boutique
 
       # pg_stat_statements — slow query log (requires pg_stat_statements extension)
       # Enable with: CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
@@ -76,7 +76,7 @@ inputs:
           - "postgres://postgres-svc.boutique.svc.cluster.local:5432"
         username: postgres
         password: assess123
-        database: postgres
+        database: boutique
 
 # PostgreSQL slow query log setup:
 #   1. Add to postgresql.conf:

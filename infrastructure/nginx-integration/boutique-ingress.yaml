@@ -1,0 +1,33 @@
+# NGINX Ingress resource for Online Boutique frontend
+# Routes all traffic through the NGINX Ingress Controller, enabling:
+#   - NGINX metrics collection (request rate, latency, status codes)
+#   - Structured access log shipping to Elasticsearch
+#   - Load balancer monitoring as required by assessment Section 3.4
+#
+# Access after applying:
+#   minikube ip --profile=sre-assessment  → 192.168.49.2
+#   http://192.168.49.2:<NodePort>/       → NodePort is 31255 (http)
+#
+# Apply: kubectl apply -f infrastructure/nginx-integration/boutique-ingress.yaml
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: boutique-ingress
+  namespace: boutique
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /
+    # Enable NGINX access logs in JSON format for structured log shipping
+    nginx.ingress.kubernetes.io/enable-access-log: "true"
+spec:
+  ingressClassName: nginx
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 80

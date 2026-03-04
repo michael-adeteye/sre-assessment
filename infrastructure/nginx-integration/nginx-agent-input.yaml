@@ -30,7 +30,7 @@ inputs:
         # NGINX Ingress Controller stub_status endpoint
         # Enable in nginx.conf: location /nginx_status { stub_status; }
         hosts:
-          - "http://nginx-ingress-controller.ingress-nginx.svc.cluster.local:80"
+          - "http://ingress-nginx-controller.ingress-nginx.svc.cluster.local:80"
         server_status_path: "/nginx_status"
 
   # ── NGINX access log parsing ────────────────────────────────────────────────

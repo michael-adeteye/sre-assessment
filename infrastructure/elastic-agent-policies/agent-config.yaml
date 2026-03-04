@@ -159,3 +159,72 @@ inputs:
               fields: ["message"]
               target: ""
               overwrite_keys: true
+
+  # ── 6. PostgreSQL metrics ─────────────────────────────────────────────────
+  # Targets the postgres pod deployed in the boutique namespace.
+  # Credentials: postgres / assess123, database: boutique
+  # Collects: active connections, commit/rollback rates, cache hit ratio,
+  #           bgwriter stats, slow query stats via pg_stat_statements.
+  - id: postgres-metrics
+    type: postgresql/metrics
+    data_stream:
+      namespace: default
+    streams:
+      - metricset: activity
+        data_stream.dataset: postgresql.activity
+        period: 30s
+        hosts:
+          - "postgres://postgres-svc.boutique.svc.cluster.local:5432"
+        username: postgres
+        password: assess123
+        database: boutique
+      - metricset: database
+        data_stream.dataset: postgresql.database
+        period: 60s
+        hosts:
+          - "postgres://postgres-svc.boutique.svc.cluster.local:5432"
+        username: postgres
+        password: assess123
+        database: boutique
+      - metricset: bgwriter
+        data_stream.dataset: postgresql.bgwriter
+        period: 60s
+        hosts:
+          - "postgres://postgres-svc.boutique.svc.cluster.local:5432"
+        username: postgres
+        password: assess123
+        database: boutique
+
+  # ── 7. NGINX Ingress Controller metrics + logs ────────────────────────────
+  # Targets ingress-nginx-controller deployed via minikube addons enable ingress.
+  # stub_status provides: active connections, requests/sec, accepts, handled.
+  # Log parsing provides: HTTP method, status code, response time, upstream.
+  - id: nginx-metrics
+    type: nginx/metrics
+    data_stream:
+      namespace: default
+    streams:
+      - metricset: stubstatus
+        data_stream.dataset: nginx.stubstatus
+        period: 30s
+        hosts:
+          - "http://ingress-nginx-controller.ingress-nginx.svc.cluster.local:80"
+        server_status_path: "/nginx_status"
+
+  - id: nginx-logs
+    type: logfile
+    data_stream:
+      namespace: default
+    streams:
+      - paths:
+          - /var/log/containers/ingress-nginx-controller*.log
+        data_stream.dataset: nginx.access
+        processors:
+          - decode_json_fields:
+              fields: ["message"]
+              target: "nginx"
+              overwrite_keys: true
+          - add_fields:
+              fields:
+                service.type: nginx
+                service.name: ingress-nginx
