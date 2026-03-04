@@ -1,0 +1,164 @@
+# Elastic Agent Standalone Configuration
+# Deploys as a DaemonSet — one agent pod per node.
+# Collects: system metrics (CPU/mem/disk/net), Kubernetes metrics,
+#           Redis metrics, NGINX metrics, and kube-audit logs.
+#
+# Mode: standalone (no Fleet Server required)
+# Output: Elasticsearch via HTTPS with self-signed cert fingerprint
+#
+# Apply: kubectl apply -f elastic-agent-daemonset.yaml
+# (The DaemonSet mounts this ConfigMap as /etc/elastic-agent/agent.yml)
+
+outputs:
+  default:
+    type: elasticsearch
+    hosts:
+      - "https://elasticsearch-es-http.elastic-system.svc.cluster.local:9200"
+    username: "elastic"
+    # Password injected via ELASTIC_PASSWORD env var from k8s secret
+    password: "${ELASTIC_PASSWORD}"
+    # SHA-256 fingerprint of the ECK-generated self-signed cert
+    # avoids needing to mount the CA cert file
+    ssl:
+      ca_sha256: "a59bf2fe3d5159179e3e64d3714ea1465fd9d66cff63798d5b936b5dc7a58326"
+
+agent:
+  monitoring:
+    enabled: true
+    use_output: default
+    logs: true
+    metrics: true
+
+# ── INPUTS ─────────────────────────────────────────────────────────────────────
+
+inputs:
+
+  # ── 1. System metrics — CPU, memory, disk, network, load ─────────────────
+  # Runs on every node via DaemonSet. Covers the assessment requirement:
+  # "VM/Compute metrics: CPU utilisation, memory, disk I/O, network throughput"
+  - id: system-metrics
+    type: system/metrics
+    data_stream:
+      namespace: default
+    streams:
+      - metricset: cpu
+        data_stream.dataset: system.cpu
+        period: 30s
+        metrics:
+          - percentages
+          - normalized_percentages
+      - metricset: memory
+        data_stream.dataset: system.memory
+        period: 30s
+      - metricset: network
+        data_stream.dataset: system.network
+        period: 30s
+        interfaces: ["~loopback"]
+      - metricset: diskio
+        data_stream.dataset: system.diskio
+        period: 30s
+      - metricset: filesystem
+        data_stream.dataset: system.filesystem
+        period: 60s
+        ignore_types: [tmpfs, devtmpfs, devfs, iso9660, overlay, aufs, squashfs]
+      - metricset: load
+        data_stream.dataset: system.load
+        period: 30s
+      - metricset: process
+        data_stream.dataset: system.process
+        period: 30s
+        processes: [".*"]
+        process.include_top_n:
+          by_cpu: 5
+          by_memory: 5
+
+  # ── 2. Kubernetes node metrics ────────────────────────────────────────────
+  # Pulls from the kubelet summary API on the local node.
+  # Adds k8s.node.name, k8s.pod.name labels to every metric.
+  - id: kubernetes-node-metrics
+    type: kubernetes/metrics
+    data_stream:
+      namespace: default
+    streams:
+      - metricset: node
+        data_stream.dataset: kubernetes.node
+        period: 30s
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        ssl.ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        hosts: ["https://${NODE_IP}:10250"]
+      - metricset: pod
+        data_stream.dataset: kubernetes.pod
+        period: 30s
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        ssl.ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        hosts: ["https://${NODE_IP}:10250"]
+      - metricset: container
+        data_stream.dataset: kubernetes.container
+        period: 30s
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        ssl.ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        hosts: ["https://${NODE_IP}:10250"]
+      - metricset: volume
+        data_stream.dataset: kubernetes.volume
+        period: 60s
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        ssl.ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        hosts: ["https://${NODE_IP}:10250"]
+
+  # ── 3. Redis metrics ──────────────────────────────────────────────────────
+  # The cartservice uses Redis as its session store (redis-cart service).
+  # Metrics: connected_clients, used_memory, ops_per_sec, keyspace hits/misses.
+  # Run only on the node where redis-cart pod is scheduled (auto via DaemonSet
+  # + host network), or target via ClusterIP.
+  - id: redis-metrics
+    type: redis/metrics
+    data_stream:
+      namespace: default
+    streams:
+      - metricset: info
+        data_stream.dataset: redis.info
+        period: 30s
+        # ClusterIP of redis-cart service — reachable from any node
+        hosts: ["redis-cart.boutique.svc.cluster.local:6379"]
+        password: ""
+      - metricset: keyspace
+        data_stream.dataset: redis.keyspace
+        period: 60s
+        hosts: ["redis-cart.boutique.svc.cluster.local:6379"]
+        password: ""
+
+  # ── 4. System logs — container logs via journald ──────────────────────────
+  # Captures system-level logs from each node for audit and debugging.
+  - id: system-logs
+    type: logfile
+    data_stream:
+      namespace: default
+    streams:
+      - paths:
+          - /var/log/syslog
+          - /var/log/auth.log
+        data_stream.dataset: system.syslog
+        exclude_files: [".gz$"]
+        processors:
+          - add_fields:
+              fields:
+                node_name: "${NODE_NAME}"
+
+  # ── 5. Kubernetes audit logs ─────────────────────────────────────────────
+  # kube-apiserver audit log — captures all API server requests.
+  # Useful for: unauthorised access, suspicious kubectl commands, RBAC violations.
+  - id: kube-audit-logs
+    type: logfile
+    data_stream:
+      namespace: default
+    streams:
+      - paths:
+          - /var/log/kubernetes/audit/audit.log
+        data_stream.dataset: kubernetes.audit_logs
+        json.keys_under_root: true
+        json.overwrite_keys: true
+        processors:
+          - decode_json_fields:
+              fields: ["message"]
+              target: ""
+              overwrite_keys: true

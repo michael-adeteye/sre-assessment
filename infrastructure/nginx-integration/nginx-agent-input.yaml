@@ -1,0 +1,97 @@
+# NGINX Integration — Elastic Agent input configuration
+#
+# Monitors the NGINX Ingress Controller which fronts all boutique traffic.
+# If NGINX Ingress isn't installed, this targets the standard NGINX server.
+#
+# Two data sources:
+#   1. NGINX stub_status metrics (active connections, requests/s, accepts)
+#   2. NGINX access logs (HTTP method, status code, response time, upstream)
+#
+# The assessment requires:
+#   - HTTP request rate, error rate, upstream latency
+#   - Alert: HTTP 5xx rate > 1% of total requests
+#   - Alert: upstream response time p95 > 2s
+#
+# For NGINX Ingress Controller in minikube:
+#   minikube addons enable ingress --profile=sre-assessment
+# Then the controller listens on port 10254 for Prometheus metrics.
+
+inputs:
+  # ── NGINX stub_status metrics ───────────────────────────────────────────────
+  - id: nginx-metrics
+    type: nginx/metrics
+    data_stream:
+      namespace: default
+    use_output: default
+    streams:
+      - metricset: stubstatus
+        data_stream.dataset: nginx.stubstatus
+        period: 30s
+        # NGINX Ingress Controller stub_status endpoint
+        # Enable in nginx.conf: location /nginx_status { stub_status; }
+        hosts:
+          - "http://nginx-ingress-controller.ingress-nginx.svc.cluster.local:80"
+        server_status_path: "/nginx_status"
+
+  # ── NGINX access log parsing ────────────────────────────────────────────────
+  # Reads JSON-formatted access logs from the NGINX Ingress Controller.
+  # The Ingress Controller supports JSON log format via ConfigMap.
+  #
+  # To enable JSON access logs for the Ingress Controller:
+  #   kubectl patch configmap ingress-nginx-controller -n ingress-nginx \
+  #     --patch '{"data":{"log-format-upstream":
+  #       "{\"time\": \"$time_iso8601\", \"addr\": \"$remote_addr\",
+  #        \"method\": \"$request_method\", \"uri\": \"$uri\",
+  #        \"status\": $status, \"bytes\": $bytes_sent,
+  #        \"duration\": $request_time, \"upstream\": \"$upstream_addr\",
+  #        \"upstream_time\": $upstream_response_time}"}}'
+  - id: nginx-logs
+    type: logfile
+    data_stream:
+      namespace: default
+    use_output: default
+    streams:
+      - paths:
+          # NGINX Ingress Controller container log path on the host
+          - /var/log/containers/ingress-nginx-controller*.log
+        data_stream.dataset: nginx.access
+        processors:
+          # Extract the JSON log line from the container log wrapper
+          - decode_json_fields:
+              fields: ["message"]
+              target: "nginx"
+              overwrite_keys: true
+          - add_fields:
+              fields:
+                service.type: nginx
+                service.name: ingress-nginx
+        # Categorize HTTP status codes for alerting
+        pipelines:
+          - if: "nginx.status >= 500"
+            processors:
+              - add_tags:
+                  tags: ["http-5xx"]
+          - if: "nginx.status >= 400 AND nginx.status < 500"
+            processors:
+              - add_tags:
+                  tags: ["http-4xx"]
+
+# ── NGINX Ingress Prometheus metrics (alternative to stub_status) ─────────────
+# The NGINX Ingress Controller exposes Prometheus metrics on port 10254.
+# These are richer than stub_status: per-host request counts, upstream latency.
+#
+# If using the OTel Collector Prometheus receiver instead:
+# Add to values-gateway.yaml receivers:
+#
+# prometheus:
+#   config:
+#     scrape_configs:
+#       - job_name: nginx-ingress
+#         scrape_interval: 30s
+#         static_configs:
+#           - targets: ["ingress-nginx-controller.ingress-nginx.svc:10254"]
+#
+# Key Prometheus metrics:
+#   nginx_ingress_controller_requests         — total requests by status/host
+#   nginx_ingress_controller_request_duration_seconds — upstream latency histogram
+#   nginx_ingress_controller_response_size    — response body size

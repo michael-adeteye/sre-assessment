@@ -1,0 +1,116 @@
+# Kibana Alerting Rules — Infrastructure Monitoring
+#
+# Three alerting rules required by Section 3 of the assessment:
+#   1. High CPU — node CPU > 80% for 5 minutes
+#   2. High Memory — node memory > 85%
+#   3. Redis memory — used_memory > 200MB
+#
+# Apply via Kibana Stack Management → Rules and Connectors → Create rule
+# OR via Kibana API (see create-alerts.sh).
+#
+# Rule engine: Elasticsearch query (metrics threshold) alerts
+# Connector: Kibana log action (no external webhook needed for assessment)
+
+---
+# Alert 1: Node CPU > 80%
+# Fires when any node's CPU utilization exceeds 80% for 5 consecutive minutes.
+# This indicates a resource-starved node that needs scaling or investigation.
+#
+# Kibana API body (POST /api/alerting/rule):
+alert_high_cpu:
+  name: "Node CPU > 80% for 5 minutes"
+  rule_type_id: "metrics.alert.threshold"
+  consumer: "infrastructure"
+  schedule:
+    interval: "1m"
+  params:
+    criteria:
+      - comparator: ">"
+        threshold: [80]
+        timeSize: 5
+        timeUnit: "m"
+        metric:
+          type: "custom"
+          field: "system.cpu.total.norm.pct"
+          aggregation: "avg"
+    sourceId: "default"
+    nodeType: "host"
+    filterQuery: ""
+  actions:
+    - id: "built-in-server-log"
+      group: "threshold met"
+      params:
+        message: |
+          ALERT: Node {{context.host}} CPU at {{context.value}}% (threshold 80%)
+          Node: {{context.host}}
+          Time: {{context.timestamp}}
+          Metric: system.cpu.total.norm.pct
+
+---
+# Alert 2: Node Memory > 85%
+# High memory pressure risks OOM kills, which terminate pods without warning.
+# Especially critical for Elasticsearch and OTel Collector pods.
+#
+alert_high_memory:
+  name: "Node Memory > 85%"
+  rule_type_id: "metrics.alert.threshold"
+  consumer: "infrastructure"
+  schedule:
+    interval: "1m"
+  params:
+    criteria:
+      - comparator: ">"
+        threshold: [85]
+        timeSize: 5
+        timeUnit: "m"
+        metric:
+          type: "custom"
+          field: "system.memory.actual.used.pct"
+          aggregation: "avg"
+    sourceId: "default"
+    nodeType: "host"
+    filterQuery: ""
+  actions:
+    - id: "built-in-server-log"
+      group: "threshold met"
+      params:
+        message: |
+          ALERT: Node {{context.host}} memory at {{context.value}}% (threshold 85%)
+          Node: {{context.host}}
+          Time: {{context.timestamp}}
+          Metric: system.memory.actual.used.pct
+
+---
+# Alert 3: Redis Memory > 200MB
+# The cartservice uses Redis as its session/cart store.
+# If Redis hits maxmemory, it evicts keys (cart items are lost) or rejects writes.
+# 200MB threshold gives headroom before the default 0 (unlimited) causes OOM.
+#
+alert_redis_memory:
+  name: "Redis used_memory > 200MB"
+  rule_type_id: "metrics.alert.threshold"
+  consumer: "infrastructure"
+  schedule:
+    interval: "1m"
+  params:
+    criteria:
+      - comparator: ">"
+        threshold: [209715200]  # 200 * 1024 * 1024 bytes
+        timeSize: 2
+        timeUnit: "m"
+        metric:
+          type: "custom"
+          field: "redis.info.memory.used.value"
+          aggregation: "max"
+    sourceId: "default"
+    nodeType: "host"
+    filterQuery: "service.type: redis"
+  actions:
+    - id: "built-in-server-log"
+      group: "threshold met"
+      params:
+        message: |
+          ALERT: Redis used_memory {{context.value}} bytes exceeds 200MB threshold.
+          Host: {{context.host}}
+          Time: {{context.timestamp}}
+          Impact: cart data may be evicted if Redis maxmemory is configured.

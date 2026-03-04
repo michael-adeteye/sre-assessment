@@ -1,0 +1,67 @@
+# Redis Integration — Elastic Agent input configuration
+#
+# This block is included in the Elastic Agent standalone config (agent-config.yaml).
+# It collects Redis INFO command output and keyspace statistics.
+#
+# Redis instance: redis-cart (Online Boutique cart session store)
+# Service: redis-cart.boutique.svc.cluster.local:6379
+# Auth: none (no password configured in Online Boutique Redis)
+#
+# Metrics collected:
+#   redis.info.*     — server, clients, memory, stats, replication, cpu, keyspace
+#   redis.keyspace.* — per-database key counts, expires, avg_ttl
+#
+# Key metrics to monitor:
+#   redis.info.memory.used.value        — total memory used (alert > 200MB)
+#   redis.info.clients.connected        — connected clients
+#   redis.info.stats.instantaneous_ops_per_sec — operations throughput
+#   redis.info.stats.keyspace_hits      — cache hit count
+#   redis.info.stats.keyspace_misses    — cache miss count (high = cold cache)
+#   redis.info.replication.role         — master/replica (should be master)
+#
+# Alerting rule: redis.info.memory.used.value > 200MB (see alerting-rules/)
+#
+# Slow query log:
+#   Redis slowlog entries are captured when slowlog-log-slower-than > 0.
+#   Enable with: redis-cli CONFIG SET slowlog-log-slower-than 10000 (10ms)
+#   Entries appear in redis.slowlog dataset.
+
+inputs:
+  - id: redis-metrics-cartservice
+    type: redis/metrics
+    data_stream:
+      namespace: boutique
+    use_output: default
+    streams:
+      # INFO command — main metrics endpoint
+      - metricset: info
+        data_stream.dataset: redis.info
+        period: 30s
+        hosts:
+          - "redis-cart.boutique.svc.cluster.local:6379"
+        password: ""
+        # Network timeout
+        network: tcp
+        maxconn: 10
+
+      # KEYSPACE section of INFO — per-database key counts
+      - metricset: keyspace
+        data_stream.dataset: redis.keyspace
+        period: 60s
+        hosts:
+          - "redis-cart.boutique.svc.cluster.local:6379"
+        password: ""
+
+      # Slow query log (requires slowlog-log-slower-than > 0 in Redis config)
+      - metricset: slowlog
+        data_stream.dataset: redis.slowlog
+        period: 30s
+        hosts:
+          - "redis-cart.boutique.svc.cluster.local:6379"
+        password: ""
+
+# To enable Redis slowlog, run:
+#   kubectl exec -n boutique deployment/redis-cart -- redis-cli \
+#     CONFIG SET slowlog-log-slower-than 10000
+#   kubectl exec -n boutique deployment/redis-cart -- redis-cli \
+#     CONFIG SET slowlog-max-len 128

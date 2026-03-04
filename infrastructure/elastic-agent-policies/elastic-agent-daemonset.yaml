@@ -1,0 +1,338 @@
+# Elastic Agent DaemonSet — Infrastructure Monitoring
+#
+# Deploys one agent pod per node. Each pod:
+#   - Runs as privileged (needed to read host /proc, /sys, host filesystem)
+#   - Mounts the host filesystem for system metrics
+#   - Reads kubelet API on the local node for k8s pod/container metrics
+#   - Reads Redis metrics via ClusterIP
+#   - Reads kube-audit logs from the control-plane node's hostPath
+#
+# Standalone mode: no Fleet Server. Config comes from ConfigMap.
+# Output: Elasticsearch (ECK) via HTTPS with cert fingerprint auth.
+---
+# Namespace for monitoring agents (separate from elastic-system and boutique)
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: elastic-infra
+---
+# Secret: Elasticsearch password (pulled from ECK-generated secret)
+# Apply after ECK creates the secret:
+#   kubectl get secret elasticsearch-es-elastic-user -n elastic-system \
+#     -o jsonpath='{.data.elastic}' | base64 -d
+# Then: kubectl create secret generic elastic-credentials -n elastic-infra \
+#   --from-literal=password=<the_password>
+apiVersion: v1
+kind: Secret
+metadata:
+  name: elastic-credentials
+  namespace: elastic-infra
+type: Opaque
+stringData:
+  # Replace with actual password from:
+  # kubectl get secret elasticsearch-es-elastic-user -n elastic-system \
+  #   -o jsonpath='{.data.elastic}' | base64 -d
+  password: "o68Prsa025S6sZooR33S1r5p"
+---
+# ConfigMap: Elastic Agent standalone configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: elastic-agent-config
+  namespace: elastic-infra
+data:
+  agent.yml: |
+    outputs:
+      default:
+        type: elasticsearch
+        hosts:
+          - "https://elasticsearch-es-http.elastic-system.svc.cluster.local:9200"
+        username: "elastic"
+        password: "${ELASTIC_PASSWORD}"
+        ssl:
+          ca_sha256: "a59bf2fe3d5159179e3e64d3714ea1465fd9d66cff63798d5b936b5dc7a58326"
+
+    agent:
+      monitoring:
+        enabled: true
+        use_output: default
+        logs: true
+        metrics: true
+
+    inputs:
+      - id: system-metrics
+        type: system/metrics
+        data_stream:
+          namespace: default
+        streams:
+          - metricset: cpu
+            data_stream.dataset: system.cpu
+            period: 30s
+            metrics:
+              - percentages
+              - normalized_percentages
+          - metricset: memory
+            data_stream.dataset: system.memory
+            period: 30s
+          - metricset: network
+            data_stream.dataset: system.network
+            period: 30s
+            interfaces: ["~loopback"]
+          - metricset: diskio
+            data_stream.dataset: system.diskio
+            period: 30s
+          - metricset: filesystem
+            data_stream.dataset: system.filesystem
+            period: 60s
+            ignore_types: [tmpfs, devtmpfs, devfs, iso9660, overlay, aufs, squashfs]
+          - metricset: load
+            data_stream.dataset: system.load
+            period: 30s
+
+      - id: kubernetes-node-metrics
+        type: kubernetes/metrics
+        data_stream:
+          namespace: default
+        streams:
+          - metricset: node
+            data_stream.dataset: kubernetes.node
+            period: 30s
+            bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+            ssl.ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+            hosts: ["https://${NODE_IP}:10250"]
+          - metricset: pod
+            data_stream.dataset: kubernetes.pod
+            period: 30s
+            bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+            ssl.ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+            hosts: ["https://${NODE_IP}:10250"]
+
+      - id: redis-metrics
+        type: redis/metrics
+        data_stream:
+          namespace: default
+        streams:
+          - metricset: info
+            data_stream.dataset: redis.info
+            period: 30s
+            hosts: ["redis-cart.boutique.svc.cluster.local:6379"]
+          - metricset: keyspace
+            data_stream.dataset: redis.keyspace
+            period: 60s
+            hosts: ["redis-cart.boutique.svc.cluster.local:6379"]
+
+      - id: system-logs
+        type: logfile
+        data_stream:
+          namespace: default
+        streams:
+          - paths:
+              - /var/log/syslog
+              - /var/log/auth.log
+            data_stream.dataset: system.syslog
+            exclude_files: [".gz$"]
+            processors:
+              - add_fields:
+                  fields:
+                    node_name: "${NODE_NAME}"
+
+      - id: kube-audit-logs
+        type: logfile
+        data_stream:
+          namespace: default
+        streams:
+          - paths:
+              - /var/log/kubernetes/audit/audit.log
+            data_stream.dataset: kubernetes.audit_logs
+            json.keys_under_root: true
+            json.overwrite_keys: true
+---
+# ServiceAccount + RBAC for kubelet API access
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: elastic-agent
+  namespace: elastic-infra
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: elastic-agent
+rules:
+  - apiGroups: [""]
+    resources:
+      - nodes
+      - namespaces
+      - pods
+      - services
+      - endpoints
+      - persistentvolumes
+      - persistentvolumeclaims
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list", "watch"]
+  # Required to read node metrics from kubelet
+  - nonResourceURLs:
+      - "/metrics"
+      - "/metrics/cadvisor"
+      - "/healthz"
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: elastic-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: elastic-agent
+subjects:
+  - kind: ServiceAccount
+    name: elastic-agent
+    namespace: elastic-infra
+---
+# DaemonSet: one agent pod per node
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: elastic-agent
+  namespace: elastic-infra
+  labels:
+    app: elastic-agent
+spec:
+  selector:
+    matchLabels:
+      app: elastic-agent
+  template:
+    metadata:
+      labels:
+        app: elastic-agent
+    spec:
+      serviceAccountName: elastic-agent
+      tolerations:
+        # Run on control-plane nodes too (for kube-audit logs)
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        - key: node-role.kubernetes.io/master
+          operator: Exists
+          effect: NoSchedule
+
+      containers:
+        - name: elastic-agent
+          image: docker.elastic.co/elastic-agent/elastic-agent:8.17.0
+          args: ["-e"]
+          env:
+            - name: ELASTIC_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: elastic-credentials
+                  key: password
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # Standalone mode: point at the ConfigMap config file
+            - name: ELASTIC_AGENT_STANDALONE_CONFIG
+              value: "/etc/elastic-agent/agent.yml"
+
+          securityContext:
+            runAsUser: 0  # root required for host metric collection
+            privileged: false
+            capabilities:
+              add:
+                - SYS_PTRACE  # for process metrics
+                - DAC_READ_SEARCH  # for reading host files
+
+          volumeMounts:
+            # Agent config from ConfigMap
+            - name: config
+              mountPath: /etc/elastic-agent
+              readOnly: true
+            # Host filesystem for disk/system metrics
+            - name: proc
+              mountPath: /hostfs/proc
+              readOnly: true
+            - name: sys
+              mountPath: /hostfs/sys
+              readOnly: true
+            - name: root
+              mountPath: /hostfs
+              readOnly: true
+            # kube-audit logs (only present on control-plane)
+            - name: audit-logs
+              mountPath: /var/log/kubernetes/audit
+              readOnly: true
+            # System logs
+            - name: varlog
+              mountPath: /var/log
+              readOnly: true
+            # Container logs
+            - name: varlibdockercontainers
+              mountPath: /var/lib/docker/containers
+              readOnly: true
+
+          resources:
+            requests:
+              memory: 300Mi
+              cpu: 100m
+            limits:
+              memory: 600Mi
+              cpu: 500m
+
+          # Health checks
+          livenessProbe:
+            httpGet:
+              path: /liveness
+              port: 5066
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /liveness
+              port: 5066
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 5
+
+      volumes:
+        - name: config
+          configMap:
+            name: elastic-agent-config
+        - name: proc
+          hostPath:
+            path: /proc
+        - name: sys
+          hostPath:
+            path: /sys
+        - name: root
+          hostPath:
+            path: /
+        - name: audit-logs
+          hostPath:
+            path: /var/log/kubernetes/audit
+            type: DirectoryOrCreate
+        - name: varlog
+          hostPath:
+            path: /var/log
+        - name: varlibdockercontainers
+          hostPath:
+            path: /var/lib/docker/containers
+
+      # Required for system metrics — agent reads /proc/<pid>
+      hostPID: true
+      hostNetwork: false
+      dnsPolicy: ClusterFirstWithHostNet
